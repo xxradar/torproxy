@@ -1,0 +1,52 @@
+name: docker-test
+on:
+  workflow_dispatch:
+  push:
+    paths: ['Dockerfile', 'start.sh', 'config', '.github/workflows/docker-test.yml']
+  pull_request:
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t torproxy:test .
+      - name: Run (published on loopback only)
+        run: |
+          docker run -d --name tp -e TOR_LISTEN=0.0.0.0 \
+            -p 127.0.0.1:9050:9050 -p 127.0.0.1:8118:8118 torproxy:test
+      - name: Wait for Tor bootstrap
+        run: |
+          for i in $(seq 1 120); do
+            docker logs tp 2>&1 | grep -q "Bootstrapped 100%" && { echo "bootstrapped after ~${i}s"; exit 0; }
+            [ "$(docker inspect -f '{{.State.Running}}' tp)" = true ] || { docker logs tp; exit 1; }
+            sleep 2
+          done
+          docker logs tp; exit 1
+      - name: Runs as non-root
+        run: |
+          U=$(docker exec tp id -u); echo "uid=$U"; [ "$U" != 0 ]
+      - name: SOCKS5 goes through Tor
+        run: |
+          DIRECT=$(curl -s --max-time 20 https://api.ipify.org)
+          VIA=$(curl -s --max-time 60 --socks5-hostname 127.0.0.1:9050 https://api.ipify.org)
+          CHK=$(curl -s --max-time 60 --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip)
+          echo "direct=$DIRECT tor=$VIA check=$CHK"
+          [ "$DIRECT" != "$VIA" ] && echo "$CHK" | grep -q '"IsTor":true'
+      - name: Privoxy HTTP proxy goes through Tor
+        run: |
+          CHK=$(curl -s --max-time 60 -x http://127.0.0.1:8118 https://check.torproject.org/api/ip)
+          echo "$CHK"; echo "$CHK" | grep -q '"IsTor":true'
+      - name: radarhack.com via Tor
+        run: curl -sS --max-time 60 -o /dev/null -w "http=%{http_code}\n" --socks5-hostname 127.0.0.1:9050 https://www.radarhack.com | tee /dev/stderr | grep -q http=200
+      - name: Default bind is loopback only (no TOR_LISTEN)
+        run: |
+          docker run -d --name tp2 torproxy:test
+          sleep 10
+          T=$(docker exec tp2 cat /proc/net/tcp)
+          echo "$T" | grep -qi '0100007F:235A' || { echo "Tor not on 127.0.0.1:9050"; echo "$T"; exit 1; }
+          if echo "$T" | grep -qi '00000000:235A'; then echo "Tor SOCKS is bound to 0.0.0.0 by default"; exit 1; fi
+          echo "default bind OK (127.0.0.1 only)"
+      - name: Logs on failure
+        if: failure()
+        run: docker logs tp || true
