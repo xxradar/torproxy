@@ -1,0 +1,32 @@
+name: tor-proof
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/**']
+jobs:
+  prove-tor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: tor
+        uses: ./.github/actions/tor
+      - name: Prove traffic goes through Tor
+        run: |
+          P="${{ steps.tor.outputs.proxy }}"
+          DIRECT=$(curl -s --max-time 20 https://api.ipify.org)
+          TORIP=$(curl -s --max-time 60 --socks5-hostname "$P" https://api.ipify.org)
+          TORCHECK=$(curl -s --max-time 60 --socks5-hostname "$P" https://check.torproject.org/api/ip)
+          echo "direct=$DIRECT tor=$TORIP check=$TORCHECK"
+          [ -n "$TORIP" ] && [ "$DIRECT" != "$TORIP" ] && echo "$TORCHECK" | grep -q '"IsTor":true'
+          {
+            echo "## Tor on GitHub Actions runner"
+            echo "| Check | Result |"; echo "|---|---|"
+            echo "| Runner direct IP | \`$DIRECT\` |"
+            echo "| IP seen via Tor | \`$TORIP\` |"
+            echo "| check.torproject.org | \`$TORCHECK\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: curl www.radarhack.com via Tor
+        run: |
+          R=$(curl -sS --max-time 60 -o /dev/null -w "http=%{http_code} time=%{time_total}s" --socks5-hostname "${{ steps.tor.outputs.proxy }}" https://www.radarhack.com)
+          echo "$R"; echo "| radarhack.com via Tor | \`$R\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "$R" | grep -q "http=200"

@@ -1,0 +1,36 @@
+name: Start Tor
+description: Install Tor on the runner, wait for bootstrap, expose a SOCKS5 proxy
+inputs:
+  socks-port:
+    description: Local SOCKS5 port
+    default: "9052"
+  timeout:
+    description: Max seconds to wait for bootstrap
+    default: "180"
+outputs:
+  proxy:
+    description: SOCKS5 proxy address (use with curl --socks5-hostname)
+    value: ${{ steps.start.outputs.proxy }}
+runs:
+  using: composite
+  steps:
+    - name: Install tor
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq tor
+        sudo systemctl stop tor 2>/dev/null || true
+    - name: Start tor and wait for bootstrap
+      id: start
+      shell: bash
+      run: |
+        PORT="${{ inputs.socks-port }}"
+        mkdir -p "$RUNNER_TEMP/tordata"
+        nohup tor --SocksPort "127.0.0.1:$PORT" --DataDirectory "$RUNNER_TEMP/tordata" --Log "notice file $RUNNER_TEMP/tor.log" >/dev/null 2>&1 &
+        for i in $(seq 1 "${{ inputs.timeout }}"); do
+          grep -q "Bootstrapped 100%" "$RUNNER_TEMP/tor.log" 2>/dev/null && break
+          sleep 1
+        done
+        grep -q "Bootstrapped 100%" "$RUNNER_TEMP/tor.log" || { cat "$RUNNER_TEMP/tor.log"; echo "tor failed to bootstrap"; exit 1; }
+        echo "proxy=127.0.0.1:$PORT" >> "$GITHUB_OUTPUT"
+        echo "tor bootstrapped after ~${i}s"
